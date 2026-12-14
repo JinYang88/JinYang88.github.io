@@ -1,66 +1,39 @@
 name: Get Citation Data
 
-on: 
- page_build: 
- schedule:
-  - cron:  '0 8 * * *'
+on:
+  schedule:
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: google-scholar-citation-badge
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 4
     steps:
-    - uses: actions/checkout@v2
-    - name: Install Reqs
-      run: |
-        sudo apt-get install python3-setuptools
-    - name: Run with retry
-      run: |
-        cd ./google_scholar_crawler
-        pip3 install -r requirements.txt
-        
-        # Retry logic: max 3 attempts, 60s timeout each
-        max_attempts=3
-        attempt=1
-        success=false
-        
-        while [ $attempt -le $max_attempts ]; do
-          echo "=== Attempt $attempt of $max_attempts ==="
-          
-          # Run with 60s timeout
-          if timeout 60s python3 main.py; then
-            echo "✓ Success on attempt $attempt"
-            success=true
-            break
-          else
-            exit_code=$?
-            if [ $exit_code -eq 124 ]; then
-              echo "✗ Timeout (60s exceeded)"
-            else
-              echo "✗ Failed with exit code $exit_code"
-            fi
-            
-            if [ $attempt -lt $max_attempts ]; then
-              echo "Waiting 5s before retry..."
-              sleep 5
-            fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: google-scholar-stats
+          path: citation-data
+      - name: Fetch and validate the Google Scholar total
+        run: timeout 25s python3 google_scholar_crawler/badge.py citation-data/gs_data_shieldsio.json
+        env:
+          GOOGLE_SCHOLAR_ID: ${{ secrets.GOOGLE_SCHOLAR_ID }}
+      - name: Publish changed badge without rewriting history
+        working-directory: citation-data
+        run: |
+          git add -- gs_data_shieldsio.json
+          if git diff --cached --quiet; then
+            echo "Citation count is unchanged."
+            exit 0
           fi
-          
-          attempt=$((attempt + 1))
-        done
-        
-        if [ "$success" = false ]; then
-          echo "All $max_attempts attempts failed"
-          exit 1
-        fi
-        
-        # Push results
-        cd ./results
-        git init
-        git config --local user.name "${GITHUB_ACTOR}"
-        export remote_repo="https://${GITHUB_ACTOR}:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git"
-        git add *.json
-        git commit -m "Updated Citation Data"
-        git push "${remote_repo}" HEAD:google-scholar-stats --force
-      env: 
-        GOOGLE_SCHOLAR_ID: ${{ secrets.GOOGLE_SCHOLAR_ID }}
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Update Google Scholar citation badge'
+          git push origin HEAD:refs/heads/google-scholar-stats
